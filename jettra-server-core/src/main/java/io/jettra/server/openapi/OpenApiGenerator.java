@@ -65,6 +65,9 @@ public class OpenApiGenerator {
                 }
 
                 List<String> classRoles = getRolesAllowed(clazz);
+                boolean classPermitAll = hasAnnotationBySimpleName(clazz, "PermitAll");
+                boolean classDenyAll = hasAnnotationBySimpleName(clazz, "DenyAll");
+                boolean classSecured = hasAnnotationBySimpleName(clazz, "Secured");
 
                 String basePath = getPathValue(clazz);
                 if (basePath == null) basePath = "";
@@ -85,11 +88,49 @@ public class OpenApiGenerator {
                     Map<String, Object> pathItem = (Map<String, Object>) paths.computeIfAbsent(methodPath, k -> new LinkedHashMap<>());
                     Map<String, Object> operation = new LinkedHashMap<>();
 
+                    boolean methodPermitAll = hasAnnotationBySimpleName(method, "PermitAll");
+                    boolean methodDenyAll = hasAnnotationBySimpleName(method, "DenyAll");
+                    boolean methodSecured = hasAnnotationBySimpleName(method, "Secured");
                     List<String> methodRoles = getRolesAllowed(method);
-                    List<String> effectiveRoles = methodRoles != null ? methodRoles : classRoles;
 
-                    if (effectiveRoles != null && !effectiveRoles.isEmpty()) {
+                    boolean effectivePermitAll = false;
+                    boolean effectiveDenyAll = false;
+                    boolean effectiveSecured = false;
+                    List<String> effectiveRoles = null;
+
+                    if (methodPermitAll) {
+                        effectivePermitAll = true;
+                    } else if (methodDenyAll) {
+                        effectiveDenyAll = true;
+                    } else if (methodRoles != null && !methodRoles.isEmpty()) {
+                        effectiveRoles = methodRoles;
+                        effectiveSecured = true;
+                    } else if (methodSecured) {
+                        effectiveSecured = true;
+                        effectiveRoles = (classRoles != null && !classRoles.isEmpty()) ? classRoles : null;
+                    } else if (classDenyAll) {
+                        effectiveDenyAll = true;
+                    } else if (classPermitAll) {
+                        effectivePermitAll = true;
+                    } else {
+                        effectiveRoles = (classRoles != null && !classRoles.isEmpty()) ? classRoles : null;
+                        effectiveSecured = classSecured || (effectiveRoles != null && !effectiveRoles.isEmpty());
+                    }
+
+                    if (effectiveDenyAll) {
+                        operation.put("x-deny-all", true);
+                    } else if (effectivePermitAll) {
+                        operation.put("x-permit-all", true);
+                        operation.put("security", Collections.emptyList());
+                    } else if (effectiveRoles != null && !effectiveRoles.isEmpty()) {
                         operation.put("x-roles-allowed", effectiveRoles);
+                        operation.put("x-secured", true);
+                        operation.put("security", List.of(Map.of("bearerAuth", Collections.emptyList())));
+                    } else if (effectiveSecured) {
+                        operation.put("x-secured", true);
+                        operation.put("security", List.of(Map.of("bearerAuth", Collections.emptyList())));
+                    } else {
+                        operation.put("security", Collections.emptyList());
                     }
 
                     if (method.isAnnotationPresent(Operation.class)) {
@@ -98,8 +139,12 @@ public class OpenApiGenerator {
                         if (!op.description().isEmpty()) operation.put("description", op.description());
                     } else {
                         String summary = method.getName();
-                        if (effectiveRoles != null && !effectiveRoles.isEmpty()) {
+                        if (effectiveDenyAll) {
+                            summary += " [⛔ DENY ALL]";
+                        } else if (effectiveRoles != null && !effectiveRoles.isEmpty()) {
                             summary += " [🔒 " + String.join(", ", effectiveRoles) + "]";
+                        } else if (effectiveSecured) {
+                            summary += " [🔒 JWT]";
                         }
                         operation.put("summary", summary);
                     }
@@ -153,7 +198,7 @@ public class OpenApiGenerator {
                             }
                             param.put("schema", schema);
                             parameters.add(param);
-                        } else {
+                        } else if (!isFrameworkHttpParam(p.getType())) {
                             // Body parameter
                             Map<String, Object> requestBodyMap = new LinkedHashMap<>();
                             if (p.isAnnotationPresent(RequestBody.class)) {
@@ -166,8 +211,7 @@ public class OpenApiGenerator {
 
                             Map<String, Object> content = new LinkedHashMap<>();
                             Map<String, Object> mediaType = new LinkedHashMap<>();
-                            Map<String, Object> bodySchema = new LinkedHashMap<>();
-                            bodySchema.put("type", "object");
+                            Map<String, Object> bodySchema = buildBodySchema(p.getType());
                             if (p.isAnnotationPresent(Schema.class)) {
                                 Schema s = p.getAnnotation(Schema.class);
                                 if (!s.description().isEmpty()) bodySchema.put("description", s.description());
@@ -196,13 +240,21 @@ public class OpenApiGenerator {
                         Map<String, Object> defaultResp = new LinkedHashMap<>();
                         defaultResp.put("description", "Operación exitosa");
                         responses.put("200", defaultResp);
-                        if (effectiveRoles != null && !effectiveRoles.isEmpty()) {
+                        if (effectiveDenyAll) {
+                            Map<String, Object> r403 = new LinkedHashMap<>();
+                            r403.put("description", "Acceso denegado (@DenyAll)");
+                            responses.put("403", r403);
+                        } else if (effectiveRoles != null && !effectiveRoles.isEmpty()) {
                             Map<String, Object> r401 = new LinkedHashMap<>();
                             r401.put("description", "No autorizado (Requiere Bearer JWT)");
                             responses.put("401", r401);
                             Map<String, Object> r403 = new LinkedHashMap<>();
                             r403.put("description", "Prohibido (Requiere roles: " + String.join(", ", effectiveRoles) + ")");
                             responses.put("403", r403);
+                        } else if (effectiveSecured) {
+                            Map<String, Object> r401 = new LinkedHashMap<>();
+                            r401.put("description", "No autorizado (Requiere Bearer JWT)");
+                            responses.put("401", r401);
                         }
                     }
                     operation.put("responses", responses);
@@ -279,10 +331,57 @@ public class OpenApiGenerator {
         return null;
     }
 
+    private static boolean hasAnnotationBySimpleName(AnnotatedElement element, String simpleName) {
+        for (Annotation a : element.getAnnotations()) {
+            if (simpleName.equals(a.annotationType().getSimpleName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isFrameworkHttpParam(Class<?> type) {
+        String name = type.getName();
+        return name.equals("io.jettra.server.core.http.HttpRequest")
+                || name.equals("io.jettra.server.core.http.HttpResponse")
+                || name.equals("io.jettra.rest.security.SecurityContext");
+    }
+
+    private static Map<String, Object> buildBodySchema(Class<?> type) {
+        Map<String, Object> bodySchema = new LinkedHashMap<>();
+        bodySchema.put("type", "object");
+        if (type != null && type.isRecord()) {
+            Map<String, Object> props = new LinkedHashMap<>();
+            Map<String, Object> exampleObj = new LinkedHashMap<>();
+            for (var rc : type.getRecordComponents()) {
+                Map<String, Object> propSchema = new LinkedHashMap<>();
+                String jsonType = getJsonType(rc.getType());
+                propSchema.put("type", jsonType);
+                props.put(rc.getName(), propSchema);
+                exampleObj.put(rc.getName(), defaultExampleValue(rc.getName(), rc.getType()));
+            }
+            if (!props.isEmpty()) {
+                bodySchema.put("properties", props);
+                JettraJson gson = new JettraJsonBuilder().setPrettyPrinting().create();
+                bodySchema.put("example", gson.toJson(exampleObj));
+            }
+        }
+        return bodySchema;
+    }
+
+    private static Object defaultExampleValue(String name, Class<?> type) {
+        if (type == int.class || type == Integer.class || type == long.class || type == Long.class) return 0;
+        if (type == double.class || type == Double.class || type == float.class || type == Float.class) return 0.0;
+        if (type == boolean.class || type == Boolean.class) return true;
+        if (List.class.isAssignableFrom(type)) return Collections.emptyList();
+        return name;
+    }
+
     private static String getJsonType(Class<?> type) {
         if (type == int.class || type == Integer.class || type == long.class || type == Long.class) return "integer";
         if (type == double.class || type == Double.class || type == float.class || type == Float.class) return "number";
         if (type == boolean.class || type == Boolean.class) return "boolean";
+        if (List.class.isAssignableFrom(type)) return "array";
         return "string";
     }
 }

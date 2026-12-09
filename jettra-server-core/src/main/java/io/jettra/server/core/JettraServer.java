@@ -35,6 +35,7 @@ public class JettraServer {
     private final JettraJwtAuthenticator authenticator;
     private final JettraSecurityDB securityDB;
     private final JettraSecurityService securityService;
+    private final java.util.List<Class<?>> registeredRestResources = new java.util.concurrent.CopyOnWriteArrayList<>();
     private JettraStorageEngine<String, Object> storageEngine;
     private long startupTimeMillis;
 
@@ -235,6 +236,25 @@ public class JettraServer {
     public JettraServer filter(HttpFilter filter) {
         nioServer.addFilter(filter);
         return this;
+    }
+
+    /**
+     * Registra automáticamente un recurso REST anotado con {@code @Path} (por ejemplo, una clase
+     * generada en tiempo de compilación por {@code @RestRepository}), configurando sus rutas HTTP,
+     * sus restricciones de seguridad ({@code @Secured}, {@code @RolesAllowed}, {@code @PermitAll},
+     * {@code @DenyAll}) y registrándolo para su exposición automática en Swagger-UI / OpenAPI.
+     */
+    public JettraServer registerRestResource(Object resource) {
+        io.jettra.server.core.http.RestResourceRegistrar.register(this, resource);
+        Class<?> clazz = resource.getClass();
+        if (!registeredRestResources.contains(clazz)) {
+            registeredRestResources.add(clazz);
+        }
+        return this;
+    }
+
+    public java.util.List<Class<?>> getRegisteredRestResources() {
+        return java.util.Collections.unmodifiableList(registeredRestResources);
     }
 
     public synchronized JettraServer start() throws IOException {

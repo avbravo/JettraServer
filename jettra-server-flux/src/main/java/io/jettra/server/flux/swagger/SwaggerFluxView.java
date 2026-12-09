@@ -315,8 +315,12 @@ public class SwaggerFluxView extends FluxView {
         }
 
         StringBuilder rolesHtml = new StringBuilder();
-        if (rolesAllowed != null && !rolesAllowed.isEmpty()) {
+        if (Boolean.TRUE.equals(op.get("x-deny-all"))) {
+            rolesHtml.append("<span style=\"background: #1e293b; color: #f8fafc; border: 1px solid #334155; font-size: 0.72rem; font-weight: 700; padding: 0.2rem 0.5rem; border-radius: 4px; margin-left: 0.5rem;\">⛔ Acceso denegado</span>");
+        } else if (rolesAllowed != null && !rolesAllowed.isEmpty()) {
             rolesHtml.append("<span style=\"background: #fee2e2; color: #dc2626; border: 1px solid #fca5a5; font-size: 0.72rem; font-weight: 700; padding: 0.2rem 0.5rem; border-radius: 4px; margin-left: 0.5rem;\">🔒 Requiere: ").append(String.join(", ", rolesAllowed)).append("</span>");
+        } else if (Boolean.TRUE.equals(op.get("x-secured"))) {
+            rolesHtml.append("<span style=\"background: #fef3c7; color: #b45309; border: 1px solid #fcd34d; font-size: 0.72rem; font-weight: 700; padding: 0.2rem 0.5rem; border-radius: 4px; margin-left: 0.5rem;\">🔒 Requiere JWT</span>");
         } else {
             rolesHtml.append("<span style=\"background: #f1f5f9; color: #64748b; font-size: 0.72rem; font-weight: 600; padding: 0.2rem 0.5rem; border-radius: 4px; margin-left: 0.5rem;\">🌐 Público</span>");
         }
@@ -343,8 +347,9 @@ public class SwaggerFluxView extends FluxView {
 
         StringBuilder bodyHtml = new StringBuilder();
         if (requestBody != null) {
+            String defaultExample = extractBodyExample(requestBody);
             bodyHtml.append("<div style=\"margin-top: 1rem;\"><strong style=\"font-size: 0.85rem; color: #334155;\">Cuerpo de la Petición (JSON Request Body):</strong>");
-            bodyHtml.append("<textarea id=\"jettra-body-").append(opId).append("\" rows=\"4\" style=\"width: 100%; margin-top: 0.4rem; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 6px; font-family: monospace; font-size: 0.85rem; background: #ffffff;\">{\n  \"username\": \"testuser\",\n  \"password\": \"secret123\"\n}</textarea></div>");
+            bodyHtml.append("<textarea id=\"jettra-body-").append(opId).append("\" rows=\"5\" style=\"width: 100%; margin-top: 0.4rem; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 6px; font-family: monospace; font-size: 0.85rem; background: #ffffff;\">").append(defaultExample).append("</textarea></div>");
         }
 
         String rawContent = String.format("""
@@ -406,6 +411,27 @@ public class SwaggerFluxView extends FluxView {
         );
 
         return RawHtml.of(rawContent);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String extractBodyExample(Map<String, Object> requestBody) {
+        try {
+            Object contentObj = requestBody.get("content");
+            if (contentObj instanceof Map<?, ?> contentMap) {
+                Object jsonMedia = contentMap.get("application/json");
+                if (jsonMedia instanceof Map<?, ?> mediaMap) {
+                    Object schemaObj = mediaMap.get("schema");
+                    if (schemaObj instanceof Map<?, ?> schemaMap && schemaMap.get("example") != null) {
+                        return schemaMap.get("example").toString()
+                                .replace("&", "&amp;")
+                                .replace("<", "&lt;")
+                                .replace(">", "&gt;");
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "{\n  \"username\": \"testuser\",\n  \"password\": \"secret123\"\n}";
     }
 
     private Widget buildModalDialog() {

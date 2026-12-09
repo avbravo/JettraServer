@@ -51,7 +51,20 @@ public class FluxModule {
     }
 
     public FluxModule swagger(String path, String pageTitle, java.util.List<Class<?>> controllers) {
-        io.jettra.server.flux.swagger.SwaggerFluxHandler handler = new io.jettra.server.flux.swagger.SwaggerFluxHandler(controllers, pageTitle);
+        java.util.List<Class<?>> merged = new java.util.ArrayList<>();
+        if (controllers != null) {
+            for (Class<?> c : controllers) {
+                if (c != null && !merged.contains(c)) {
+                    merged.add(c);
+                }
+            }
+        }
+        for (Class<?> registered : server.getRegisteredRestResources()) {
+            if (registered != null && !merged.contains(registered)) {
+                merged.add(registered);
+            }
+        }
+        io.jettra.server.flux.swagger.SwaggerFluxHandler handler = new io.jettra.server.flux.swagger.SwaggerFluxHandler(merged, pageTitle);
         server.get(path, handler);
         server.get(path + "/openapi.json", handler::handleOpenApiJson);
         server.get("/openapi.json", handler::handleOpenApiJson);
